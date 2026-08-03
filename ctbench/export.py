@@ -110,8 +110,13 @@ and the reference implementation ranks accordingly:
 * **imprecise** — said leaky, is safe. Costs engineering time.
 * **abstained** — returned `UNKNOWN`. Neither correct nor unsound.
 
-`pip install ctbench` gives you `ctbench score`, `ctbench validate`, and
-`ctbench leaderboard`, which implement exactly this rule.
+`ctbench` gives you `ctbench score`, `ctbench validate`, and `ctbench leaderboard`,
+which implement exactly this rule. It is **not on PyPI yet** (the name is unclaimed),
+so install it from source:
+
+```bash
+pip install git+https://github.com/nickharris808/ctbench@main
+```
 
 ## Scope
 
