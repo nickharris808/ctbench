@@ -90,10 +90,25 @@ the installed package — you do not need to clone the repository to use them.
 ## `module 'foo' not found. This file defines: cmp_leaky.`
 
 The file parsed, but contains no module of that name. The message lists the modules
-it *does* define — pick one, or drop `--module` to analyse the first.
+it *does* define — pick one.
 
 Reported as `UNKNOWN` (exit 2), not a crash: naming the wrong module means nothing
 was analysed, and that must never be mistaken for a clean result.
+
+## `this file defines 2 modules: child, top`
+
+A verdict about one module says nothing about the others, so you have to choose with
+`--module`. Before version 1.2 the first one was taken.
+
+## `declared secret(s) 'kye' are not signals of 'aes_core'`
+
+Usually a typo. It also happens when one `--secret` list is used for several files and a
+file does not have all of them: check those files separately, or with `ct-audit-action`
+use a config with secrets per file.
+
+## `'done' in 'top' depends on 't', which nothing in the parsed source drives`
+
+`t` is not an input, and no statement that was read assigns it. Check its spelling.
 
 ## `no module found: the source contains no 'module ... endmodule' block`
 

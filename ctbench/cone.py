@@ -17,10 +17,14 @@ carrying an initialiser, and `always` blocks.  A dependency edge created by anyt
 else -- a submodule instantiation, a `for` loop, a `function`, a macro -- is simply
 invisible to it.  An invisible edge does not produce a cautious answer; it produces an
 *empty cone*, and an empty cone reads as CONSTANT_TIME.  A checker that reports "safe"
-about a design it could not read is worse than no checker, so `parse` refuses outright:
-every construct outside the subset raises `UnsupportedConstruct`, and an observation
-whose cone is empty raises `UndrivenObservation`.  Refusing is the sound behaviour; a
-verdict is only ever returned for a design that was actually read.
+about a design it could not read is worse than no checker, so `parse` refuses outright.
+
+The refusal has to come from what the parser *accepts*, not from a list of what it is
+known to miss.  Version 1.1 searched for the statements it knew with regular expressions
+and refused nine named constructs; anything on neither list was dropped in silence
+(`always_ff`, `{a, b} = ...`, `wire u = 0, t = key;`, gate primitives, `t[key] <= 1`), and
+leaky designs came back CONSTANT_TIME.  Now every token of the module has to be consumed
+by a rule of `_Reader`, and a token no rule accepts raises `UnsupportedConstruct`.
 
 Guard conditions are the part naive implementations miss.  In
 
@@ -28,13 +32,14 @@ Guard conditions are the part naive implementations miss.  In
 
 `running` does not syntactically receive `xr` or `yr`, but its value depends on both.
 Every enclosing `if`/`case` condition is therefore an edge into every target assigned
-beneath it.
+beneath it, and so are the clock and asynchronous resets of an edge-triggered block.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import NamedTuple, NoReturn
 
 # Verilog keywords and directives that must never be mistaken for signals.
 _KEYWORDS = frozenset(["module", "endmodule", "input", "output", "inout", "wire", "reg", "integer", "parameter", "localparam", "assign", "always", "initial", "begin", "end", "if", "else", "case", "casez", "casex", "endcase", "default", "for", "while", "repeat", "posedge", "negedge", "or", "and", "not", "xor", "nand", "nor", "xnor", "buf", "bufif0", "bufif1", "notif0", "notif1", "function", "endfunction", "task", "endtask", "generate", "endgenerate", "genvar", "signed", "unsigned", "real", "time", "realtime", "event", "supply0", "supply1", "tri", "triand", "trior", "wand", "wor", "tri0", "tri1", "specify", "endspecify", "defparam", "disable", "force", "release", "fork", "join", "edge", "highz0", "highz1", "pulldown", "pullup", "rcmos", "rtran", "rtranif0", "rtranif1", "cmos", "nmos", "pmos", "rnmos", "rpmos", "tran", "tranif0", "tranif1", "vectored", "scalared", "small", "medium", "large", "strong0", "strong1", "weak0", "weak1"])
@@ -86,6 +91,44 @@ class ModuleNotFound(AnalysisRefused):
             f"module {wanted!r} not found. This file defines: "
             f"{', '.join(available) or '(none)'}. "
             f"Pass --module with one of those, or omit --module to analyse the first."
+        )
+
+
+class AmbiguousModule(AnalysisRefused):
+    """The file defines several modules and the caller did not say which one."""
+
+    def __init__(self, available: list[str]) -> None:
+        self.available = available
+        super().__init__(
+            f"this file defines {len(available)} modules: {', '.join(available)}. A verdict "
+            f"about one of them says nothing about the others, so no verdict is returned. "
+            f"Pass --module to choose one."
+        )
+
+
+class UnknownSecret(AnalysisRefused):
+    """A declared secret is not a signal of this module, or none was declared."""
+
+    def __init__(self, missing: list[str], module: str, inputs: list[str]) -> None:
+        self.missing, self.module = missing, module
+        what = (f"declared secret(s) {', '.join(map(repr, missing))} are not signals of "
+                f"{module!r}" if missing else f"no secret was declared for {module!r}")
+        super().__init__(
+            f"{what}. A name that is not in the design can never be found in a cone, so a "
+            f"misspelt secret would look constant-time. No verdict is returned. "
+            f"Declared inputs: {', '.join(inputs[:20]) or '(none)'}."
+        )
+
+
+class UndrivenSignal(AnalysisRefused):
+    """The cone reaches a signal that is neither an input nor driven by anything read."""
+
+    def __init__(self, signals: list[str], observation: str, module: str) -> None:
+        self.signals, self.observation, self.module = signals, observation, module
+        super().__init__(
+            f"{observation!r} in {module!r} depends on {', '.join(map(repr, signals[:5]))}, "
+            f"which nothing in the parsed source drives and which is not an input or a "
+            f"parameter. What drives it was not read, so no verdict is returned."
         )
 
 
@@ -156,7 +199,10 @@ def unsupported_constructs(src: str) -> list[tuple[str, int, str]]:
     Runs on comment-stripped source: prose in a comment mentioning a `for` loop, or
     a Markdown backtick, must not be mistaken for the construct itself.
     """
-    stripped = strip_comments(src)
+    return _scan(strip_comments(src))
+
+
+def _scan(stripped: str) -> list[tuple[str, int, str]]:
     found: list[tuple[str, int, str]] = []
     for name, pat, literal in _UNSUPPORTED:
         # Cheap substring gate before the expensive word-boundary scan. See the
@@ -174,10 +220,21 @@ def unsupported_constructs(src: str) -> list[tuple[str, int, str]]:
     return sorted(found, key=lambda f: f[1])
 
 
+_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
+
+
 def strip_comments(src: str) -> str:
-    src = re.sub(r"/\*.*?\*/", " ", src, flags=re.DOTALL)
-    src = re.sub(r"//[^\n]*", " ", src)
-    return src
+    """Blank out comments, keeping strings and line numbers.
+
+    One left-to-right pass, because the two comment styles hide each other. Removing
+    `/* */` first would let the `/*` in `// see /* below` swallow real code up to the
+    next `*/`, and the dependencies in that code with it.
+    """
+    def blank(m: re.Match[str]) -> str:
+        text = m.group()
+        return text if text[0] == '"' else " " + "\n" * text.count("\n")
+
+    return _COMMENT.sub(blank, src)
 
 
 def identifiers(expr: str) -> set[str]:
@@ -194,6 +251,11 @@ class Module:
     outputs: list[str] = field(default_factory=list)
     # target signal -> set of signals it depends on (assignment RHS + guards)
     deps: dict[str, set[str]] = field(default_factory=dict)
+    # every declared signal, and every parameter (which carries no dependency)
+    signals: set[str] = field(default_factory=set)
+    constants: set[str] = field(default_factory=set)
+    # other names for the same wires, as {name: nodes of the graph}; netlists only
+    aliases: dict[str, list[str]] = field(default_factory=dict)
 
     def add(self, target: str, sources: set[str]) -> None:
         self.deps.setdefault(target, set()).update(sources - {target})
@@ -211,229 +273,578 @@ class Module:
         return seen
 
 
-_DIRECTIONS = ("input", "output", "inout")
-
-
-def _declared(body: str, kw: str) -> list[str]:
-    """Names declared with `kw`, handling both ANSI and non-ANSI port styles.
-
-    A single declaration may name several signals (`input clk, rst, start;`) and
-    may carry a width (`input [W-1:0] x, y;`), so the whole comma list is consumed
-    up to the terminator or the next direction keyword rather than stopping at the
-    first comma.
-    """
-    names: list[str] = []
-    for m in re.finditer(rf"\b{kw}\b", body):
-        i, n = m.end(), len(body)
-        while i < n:
-            # skip whitespace, net/variable types, signedness and width ranges
-            m2 = re.match(r"\s*(?:wire|reg|logic|signed|unsigned)\b", body[i:])
-            if m2:
-                i += m2.end()
-                continue
-            m2 = re.match(r"\s*\[[^\]]*\]", body[i:])
-            if m2:
-                i += m2.end()
-                continue
-            break
-        while i < n:
-            m2 = re.match(r"\s*([A-Za-z_][A-Za-z0-9_$]*)", body[i:])
-            if not m2:
-                break
-            nm = m2.group(1)
-            if nm in _DIRECTIONS or nm in _KEYWORDS:
-                break
-            names.append(nm)
-            i += m2.end()
-            # an unpacked-array suffix or a following comma continues the list
-            m3 = re.match(r"\s*\[[^\]]*\]", body[i:])
-            if m3:
-                i += m3.end()
-            m3 = re.match(r"\s*,", body[i:])
-            if not m3:
-                break
-            i += m3.end()
-            m3 = re.match(r"\s*\[[^\]]*\]", body[i:])
-            if m3:
-                i += m3.end()
-    return list(dict.fromkeys(names))
-
-
-def _split_statements(block: str) -> list[str]:
-    """Split a body into top-level statements, respecting begin/end nesting."""
-    out, depth, cur = [], 0, []
-    tokens = re.split(r"(\bbegin\b|\bend\b|;)", block)
-    for tok in tokens:
-        if tok is None:
-            continue
-        if tok == "begin":
-            depth += 1
-            cur.append(tok)
-        elif tok == "end":
-            depth -= 1
-            cur.append(tok)
-            if depth == 0:
-                out.append("".join(cur))
-                cur = []
-        elif tok == ";" and depth == 0:
-            cur.append(tok)
-            out.append("".join(cur))
-            cur = []
-        else:
-            cur.append(tok)
-    if "".join(cur).strip():
-        out.append("".join(cur))
-    return [s for s in out if s.strip()]
-
-
-def _walk(mod: Module, block: str, guards: set[str]) -> None:
-    """Record dependency edges for every assignment in `block` under `guards`.
-
-    Conditions of enclosing `if`/`case` become edges into whatever is assigned
-    inside them, which is how control-flow leakage is captured.
-    """
-    i, n = 0, len(block)
-    while i < n:
-        m = re.compile(r"\b(if|case|casez|casex)\b\s*\(").search(block, i)
-        assign = re.compile(
-            r"([A-Za-z_][A-Za-z0-9_$]*)\s*(?:\[[^\]]*\]\s*)?(<=|=)(?!=)([^;]*);"
-        ).search(block, i)
-
-        if m and (not assign or m.start() < assign.start()):
-            cond, after = _balanced(block, m.end() - 1)
-            gs = guards | identifiers(cond)
-            if m.group(1) == "if":
-                body, after2 = _one_statement(block, after)
-                _walk(mod, body, gs)
-                rest = block[after2:]
-                em = re.match(r"\s*\belse\b", rest)
-                if em:
-                    ebody, after3 = _one_statement(block, after2 + em.end())
-                    _walk(mod, ebody, gs)
-                    i = after3
-                else:
-                    i = after2
-            else:  # case
-                cbody, after2 = _case_body(block, after)
-                # case item labels are themselves compared against the selector
-                _walk(mod, cbody, gs)
-                i = after2
-        elif assign:
-            mod.add(assign.group(1), identifiers(assign.group(3)) | guards)
-            i = assign.end()
-        else:
-            break
-
-
-def _balanced(s: str, open_idx: int) -> tuple[str, int]:
-    """Return (contents, index-after-close) for the paren opening at open_idx."""
-    depth, j = 0, open_idx
-    while j < len(s):
-        if s[j] == "(":
-            depth += 1
-        elif s[j] == ")":
-            depth -= 1
-            if depth == 0:
-                return s[open_idx + 1 : j], j + 1
-        j += 1
-    return s[open_idx + 1 :], len(s)
-
-
-def _one_statement(s: str, start: int) -> tuple[str, int]:
-    """Return (statement-text, index-after) for exactly one statement.
-
-    A statement is a begin/end block, a nested `if`/`else` (so that `else if`
-    chains are consumed whole rather than truncated at the first semicolon, which
-    would silently drop the guards of every assignment after the first), a `case`
-    through its `endcase`, or a simple assignment through its semicolon.
-    """
-    m = re.match(r"\s*\bbegin\b", s[start:])
-    if m:
-        j, depth = start + m.end(), 1
-        for tok in re.finditer(r"\b(begin|end)\b", s[j:]):
-            depth += 1 if tok.group(1) == "begin" else -1
-            if depth == 0:
-                return s[j : j + tok.start()], j + tok.end()
-        return s[j:], len(s)
-
-    m = re.match(r"\s*\bif\b\s*\(", s[start:])
-    if m:
-        _, after = _balanced(s, start + m.end() - 1)
-        _, after = _one_statement(s, after)
-        em = re.match(r"\s*\belse\b", s[after:])
-        if em:
-            _, after = _one_statement(s, after + em.end())
-        return s[start:after], after
-
-    m = re.match(r"\s*\b(case|casez|casex)\b\s*\(", s[start:])
-    if m:
-        _, after = _balanced(s, start + m.end() - 1)
-        _, after = _case_body(s, after)
-        return s[start:after], after
-
-    semi = s.find(";", start)
-    if semi == -1:
-        return s[start:], len(s)
-    return s[start : semi + 1], semi + 1
-
-
-def _case_body(s: str, start: int) -> tuple[str, int]:
-    m = re.search(r"\bendcase\b", s[start:])
-    if not m:
-        return s[start:], len(s)
-    return s[start : start + m.start()], start + m.end()
-
-
 def parse(src: str, module_name: str | None = None) -> Module:
     """Parse one module of a synthesisable Verilog subset into a dependency graph.
 
-    Raises `UnsupportedConstruct` on the first construct outside the subset rather
-    than analysing what remains.
+    Every token of the chosen module has to be consumed by a rule in `_Reader`. A
+    token no rule accepts raises `UnsupportedConstruct`; nothing is skipped.
     """
-    for construct, line, snippet in unsupported_constructs(src):
-        raise UnsupportedConstruct(construct, line, snippet)
-    src = strip_comments(src)
-    mods = list(
-        re.finditer(r"\bmodule\s+([A-Za-z_][A-Za-z0-9_$]*)(.*?)\bendmodule\b", src, re.DOTALL)
-    )
+    text = strip_comments(src)
+    for construct, line, snippet in _scan(text):
+        if construct == "preprocessor directive":
+            raise UnsupportedConstruct(construct, line, snippet)
+    mods = _find_modules(_lex(text))
     if not mods:
         raise NoModuleFound()
-    chosen = mods[0]
-    if module_name:
-        for m in mods:
-            if m.group(1) == module_name:
-                chosen = m
+    names = [name for name, _ in mods]
+    if module_name is None:
+        if len(mods) > 1:
+            raise AmbiguousModule(names)
+        module_name = names[0]
+    if module_name not in names:
+        raise ModuleNotFound(module_name, names)
+    if names.count(module_name) > 1:
+        raise AmbiguousModule(names)
+    toks = dict(mods)[module_name]
+
+    # A second look for the constructs that have a name, for the sake of the message.
+    # The reader below would refuse them anyway, as "unexpected 'for'".
+    first, last = toks[0], toks[-1]
+    for construct, line, snippet in _scan(text[first.pos : last.pos]):
+        raise UnsupportedConstruct(construct, line + first.line - 1, snippet)
+    try:
+        return _Reader(toks, module_name).module()
+    except RecursionError:
+        raise UnsupportedConstruct("nesting this deep", first.line, module_name) from None
+
+
+class _Tok(NamedTuple):
+    kind: str          # id, sys, num, str, op, end
+    text: str
+    pos: int
+    line: int
+
+
+_TOKEN = re.compile(
+    r"""(?P<skip>\s+
+        |\(\*(?!\s*\))[^;]*?\*\)                                  # (* attribute *)
+        |`timescale\s+\d+\s*[munpf]?s\s*/\s*\d+\s*[munpf]?s\b)
+      |(?P<str>"(?:\\.|[^"\\\n])*")
+      |(?P<num>(?:\d[\d_]*\s*)?'[sS]?(?:[bB]\s*[01xXzZ?_]+|[oO]\s*[0-7xXzZ?_]+
+                 |[dD]\s*(?:\d[\d_]*|[xXzZ?])|[hH]\s*[\da-fA-FxXzZ?_]+)
+        |'[01xXzZ](?![\w$])|\d[\d_]*(?:\.\d[\d_]*)?)
+      |(?P<id>[A-Za-z_][\w$]*)
+      |(?P<sys>\$[A-Za-z_][\w$]*)
+      |(?P<op><<<=|>>>=|<<<|>>>|===|!==|==\?|!=\?|<<=|>>=|[-+*/%&|^]=|\+\+|--|\*\*|<=|>=|==|!=
+        |&&|\|\||<<|>>|~&|~\||~\^|\^~|\+:|-:|->|::|'\{|'\(|[-+*/%&|^~!<>=?:;,.()\[\]{}@\#])
+    """,
+    re.VERBOSE | re.ASCII | re.DOTALL,
+)
+
+# SystemVerilog words that would otherwise be taken for signal names.
+_SV_KEYWORDS = frozenset([
+    "alias", "always_comb", "always_ff", "always_latch", "assert", "assume", "automatic", "bit",
+    "break", "byte", "chandle", "checker", "class", "clocking", "const", "constraint",
+    "continue", "cover", "covergroup", "deassign", "do", "endclass", "endclocking",
+    "endfunction", "endinterface", "endpackage", "endprimitive", "endprogram", "endproperty",
+    "endsequence", "enum", "export", "extends", "extern", "final", "foreach", "forever",
+    "forkjoin", "iff", "import", "inside", "int", "interface", "join_any", "join_none",
+    "localparam", "logic", "longint", "macromodule", "modport", "new", "null", "package",
+    "packed", "primitive", "priority", "program", "property", "pure", "rand", "randc", "ref",
+    "return", "sequence", "shortint", "shortreal", "static", "string", "struct", "super",
+    "tagged", "this", "trireg", "type", "typedef", "union", "unique", "unique0", "uwire", "var",
+    "virtual", "void", "wait",
+])
+_RESERVED = _KEYWORDS | _SV_KEYWORDS
+
+_NETS = frozenset(["wire", "tri", "wand", "wor", "triand", "trior", "tri0", "tri1", "uwire",
+                   "supply0", "supply1"])
+_VARS = frozenset(["reg", "logic", "bit", "integer", "int", "byte", "shortint", "longint", "time"])
+_GATES = frozenset(["and", "nand", "or", "nor", "xor", "xnor", "buf", "not"])
+_PURE_FUNCTIONS = frozenset(["$signed", "$unsigned", "$clog2", "$bits"])
+# Statements that print and drive nothing.
+_PRINT_TASKS = frozenset(["$display", "$write", "$strobe", "$monitor", "$error", "$warning", "$info"])
+_ASSIGN_OPS = frozenset(["=", "<=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+                         "<<<=", ">>>="])
+_UNARY_OPS = frozenset(["+", "-", "!", "~", "&", "|", "^", "~&", "~|", "~^", "^~"])
+_BINARY_OPS = frozenset(["<<<", ">>>", "===", "!==", "==?", "!=?", "**", "<=", ">=", "==", "!=",
+                         "&&", "||", "<<", ">>", "*", "/", "%", "<", ">"])
+_CLOSE = {"(": ")", "[": "]", "{": "}"}
+
+
+def _lex(text: str) -> list[_Tok]:
+    toks: list[_Tok] = []
+    pos, line, n = 0, 1, len(text)
+    while pos < n:
+        m = _TOKEN.match(text, pos)
+        if not m:
+            raise UnsupportedConstruct("this text", line, text[pos : pos + 24].split("\n")[0])
+        if m.lastgroup != "skip":
+            toks.append(_Tok(m.lastgroup, m.group(), pos, line))
+        line += m.group().count("\n")
+        pos = m.end()
+    return toks
+
+
+def _find_modules(toks: list[_Tok]) -> list[tuple[str, list[_Tok]]]:
+    """Split the file into modules. Text that belongs to no module is a refusal."""
+    out: list[tuple[str, list[_Tok]]] = []
+    i, n = 0, len(toks)
+    while i < n:
+        t = toks[i]
+        if t.text == ";":
+            i += 1
+            continue
+        if t.text != "module":
+            if not any(x.text == "module" for x in toks):
+                raise NoModuleFound()
+            raise UnsupportedConstruct("text outside a module", t.line, t.text)
+        end = next((j for j in range(i + 1, n) if toks[j].text in ("endmodule", "module")), None)
+        if end is None:
+            raise NoModuleFound()
+        if toks[end].text == "module" or end < i + 2 or toks[i + 1].kind != "id":
+            raise UnsupportedConstruct("module header", t.line, t.text)
+        out.append((toks[i + 1].text, toks[i : end + 1]))
+        i = end + 1
+        if i + 1 < n and toks[i].text == ":":           # endmodule : name
+            i += 2
+    return out
+
+
+@dataclass
+class _Block:
+    """What one procedural block reads and writes."""
+
+    writes: list[tuple[str, set[str]]] = field(default_factory=list)
+    # Signals read while they may still hold a value from an earlier activation.
+    reads: set[str] = field(default_factory=set)
+
+
+class _Reader:
+    """Recursive-descent reader for one module. It accepts the subset and nothing else."""
+
+    def __init__(self, toks: list[_Tok], name: str) -> None:
+        self.toks, self.i = toks, 0
+        self.mod = Module(name=name)
+        self.const_ids: list[tuple[str, _Tok]] = []      # must turn out to be parameters
+        self.level_blocks: list[tuple[_Block, set[str]]] = []
+
+    # -- token helpers -----------------------------------------------------
+
+    @property
+    def tok(self) -> _Tok:
+        return self.toks[min(self.i, len(self.toks) - 1)]
+
+    def refuse(self, what: str | None = None) -> NoReturn:
+        t = self.tok
+        near = " ".join(x.text for x in self.toks[self.i : self.i + 6])
+        raise UnsupportedConstruct(what or f"{t.text!r} at this point", t.line, near)
+
+    def at(self, *texts: str) -> bool:
+        return self.tok.kind in ("op", "id") and self.tok.text in texts
+
+    def take(self, *texts: str) -> bool:
+        if self.at(*texts):
+            self.i += 1
+            return True
+        return False
+
+    def need(self, text: str) -> None:
+        if not self.take(text):
+            self.refuse()
+
+    def name(self) -> str:
+        t = self.tok
+        if t.kind != "id" or t.text in _RESERVED:
+            self.refuse()
+        self.i += 1
+        return t.text
+
+    # -- expressions -------------------------------------------------------
+
+    def expr(self, *stops: str) -> set[str]:
+        """Read up to one of `stops` at bracket depth 0; return every signal named.
+
+        This does not build a tree. It checks that brackets balance and that operands and
+        operators alternate, and collects all the names, which is what the cone needs.
+        """
+        ids: set[str] = set()
+        stack: list[list] = [["", 0]]                    # [bracket, open '?' count]
+        operand = False                                  # was the last token an operand?
+        while True:
+            t, top = self.tok, stack[-1]
+            if len(stack) == 1 and t.kind == "op" and t.text in stops and not (
+                t.text == ":" and top[1]
+            ):
                 break
+            if t.kind in ("num", "str"):
+                if operand:
+                    self.refuse()
+                operand = True
+            elif t.kind == "sys":
+                if operand or t.text not in _PURE_FUNCTIONS:
+                    self.refuse(f"system function {t.text}")
+                self.i += 1
+                if not self.at("("):
+                    self.refuse()
+                stack.append(["(", 0])
+            elif t.kind == "id":
+                if operand or t.text in _RESERVED:
+                    self.refuse()
+                following = self.toks[self.i + 1].text
+                if following == "(":
+                    self.refuse("function call")
+                if following in (".", "::"):
+                    self.refuse("hierarchical name")
+                ids.add(t.text)
+                operand = True
+            elif t.text in ("(", "{"):
+                # `{4{x}}` is the one place an operand is followed by a bracket.
+                if operand and not (t.text == "{" and top[0] == "{"):
+                    self.refuse()
+                stack.append([t.text, 0])
+                operand = False
+            elif t.text == "[":
+                if not operand:
+                    self.refuse()
+                stack.append(["[", 0])
+                operand = False
+            elif t.text in (")", "]", "}"):
+                if not operand or _CLOSE.get(top[0]) != t.text or top[1]:
+                    self.refuse()
+                stack.pop()
+                operand = True
+            elif t.text == "?":
+                if not operand:
+                    self.refuse()
+                top[1] += 1
+                operand = False
+            elif t.text == ":" and operand and (top[1] or top[0] == "["):
+                top[1] = max(top[1] - 1, 0)
+                operand = False
+            elif t.text in _UNARY_OPS or (
+                operand and (t.text in _BINARY_OPS or (t.text in ("+:", "-:") and top[0] == "[")
+                             or (t.text == "," and top[0] in ("{", "(")))
+            ):
+                operand = False
+            else:
+                self.refuse()
+            self.i += 1
+        if not operand or stack[0][1]:
+            self.refuse()
+        return ids
+
+    def const_expr(self, *stops: str) -> None:
+        """An expression that must not depend on any signal, such as a width or a delay."""
+        t = self.tok
+        self.const_ids.extend((n, t) for n in self.expr(*stops))
+
+    def dims(self) -> None:
+        while self.take("["):
+            if not self.take("]"):
+                self.const_expr("]", ":")
+                if self.take(":"):
+                    self.const_expr("]")
+                self.need("]")
+
+    def delay(self) -> None:
+        """`#1`, `#D` or `#(expr)`. It shifts every edge by a constant and adds none."""
+        if self.take("#"):
+            if self.take("("):
+                self.const_expr(")", ",")
+                while self.take(","):
+                    self.const_expr(")", ",")
+                self.need(")")
+            elif self.tok.kind == "num":
+                self.i += 1
+            else:
+                t = self.tok
+                self.const_ids.append((self.name(), t))
+
+    def lvalue(self) -> tuple[list[tuple[str, bool]], set[str]]:
+        """Return ([(target, whole signal?)], signals used as an index)."""
+        if self.take("{"):
+            targets, index = self.lvalue()
+            while self.take(","):
+                more, ix = self.lvalue()
+                targets, index = targets + more, index | ix
+            self.need("}")
+            return targets, index
+        name, index, whole = self.name(), set(), True
+        while self.take("["):
+            whole = False
+            index |= self.expr("]", ":", "+:", "-:")
+            if self.take(":", "+:", "-:"):
+                index |= self.expr("]")
+            self.need("]")
+        if self.at(".", "::"):
+            self.refuse("hierarchical name")
+        return [(name, whole)], index
+
+    # -- declarations ------------------------------------------------------
+
+    def declare(self, direction: str, name: str) -> None:
+        m = self.mod
+        for want, names in (("input", m.inputs), ("output", m.outputs)):
+            if direction in (want, "inout") and name not in names:
+                names.append(name)
+        m.signals.add(name)
+
+    def data_type(self) -> bool:
+        """Optional net type, variable type, sign and packed widths."""
+        start = self.i
+        net = self.tok.text in _NETS
+        if net:
+            self.i += 1
+        if self.tok.text in _VARS:
+            self.i += 1
+        if self.at("signed", "unsigned"):
+            self.i += 1
+        self.dims()
+        return self.i > start
+
+    def declarators(self, direction: str = "", *, ports: bool = False) -> None:
+        """`a, b [0:3], c = expr`. An initialiser is an assignment."""
+        while True:
+            name = self.name()
+            self.dims()
+            self.declare(direction, name)
+            if self.take("="):
+                self.mod.add(name, self.expr(",", ")" if ports else ";"))
+            if not self.at(","):
+                return
+            if ports and self.toks[self.i + 1].text in _RESERVED | {"["}:
+                return
+            self.i += 1
+
+    def parameters(self, *stops: str) -> None:
+        while True:
+            self.take("parameter", "localparam")
+            if self.tok.text in _VARS or self.at("real"):
+                self.i += 1
+            self.take("signed", "unsigned")
+            self.dims()
+            name = self.name()
+            self.mod.constants.add(name)
+            self.need("=")
+            self.const_expr(",", *stops)
+            if not self.take(","):
+                return
+
+    def header(self) -> None:
+        self.i = 2                                       # module NAME
+        if self.take("#"):
+            self.need("(")
+            if not self.at(")"):
+                self.parameters(")")
+            self.need(")")
+        if self.take("(") and not self.take(")"):
+            if self.at("input", "output", "inout"):
+                direction = ""
+                while True:
+                    if self.at("input", "output", "inout"):
+                        direction = self.tok.text
+                        self.i += 1
+                    self.data_type()
+                    self.declarators(direction, ports=True)
+                    if not self.take(","):
+                        break
+            else:
+                self.name()
+                while self.take(","):
+                    self.name()
+            self.need(")")
+        self.need(";")
+
+    # -- module items ------------------------------------------------------
+
+    def module(self) -> Module:
+        self.header()
+        while not self.at("endmodule"):
+            self.item()
+        for name, t in self.const_ids:
+            if name not in self.mod.constants:
+                raise UnsupportedConstruct(
+                    f"{name!r} where only a constant can be read", t.line, name)
+        for block, listed in self.level_blocks:
+            # Leaving a signal out of the list, or reading a value the block itself left
+            # behind, makes the result depend on *when* the block ran, and so on every
+            # signal that can start it.
+            carried = block.reads & {t for t, _ in block.writes}
+            if carried or block.reads - listed - self.mod.constants:
+                for target, _ in block.writes:
+                    self.mod.add(target, listed)
+        return self.mod
+
+    def item(self) -> None:
+        t = self.tok
+        if self.take(";"):
+            return
+        if t.kind != "id":
+            self.refuse()
+        if t.text in ("input", "output", "inout"):
+            self.i += 1
+            self.data_type()
+            self.declarators(t.text)
+        elif t.text in _NETS or t.text in _VARS:
+            self.data_type()
+            self.declarators()
+        elif t.text in ("parameter", "localparam"):
+            self.parameters(";")
+        elif t.text == "assign":
+            self.i += 1
+            self.delay()
+            while True:
+                targets, index = self.lvalue()
+                self.need("=")
+                sources = self.expr(",", ";") | index
+                for name, _ in targets:
+                    self.mod.add(name, sources)
+                if not self.take(","):
+                    break
+        elif t.text in _GATES:
+            self.gates()
+        elif t.text in ("always", "always_ff", "always_comb", "always_latch", "initial"):
+            self.process()
+            return
         else:
-            raise ModuleNotFound(module_name, [m.group(1) for m in mods])
+            self.refuse("module instantiation" if t.text not in _RESERVED else None)
+        self.need(";")
 
-    body = chosen.group(2)
-    mod = Module(name=chosen.group(1))
-    mod.inputs = _declared(body, "input")
-    mod.outputs = _declared(body, "output")
+    def gates(self) -> None:
+        """`and #1 g1 (out, a, b), (out2, c, d);` -- `buf` and `not` have the input last."""
+        many_outputs = self.tok.text in ("buf", "not")
+        self.i += 1
+        self.delay()
+        while True:
+            if self.tok.kind == "id":
+                self.name()
+            self.need("(")
+            terminals: list[tuple[int, set[str]]] = []
+            while True:
+                terminals.append((self.i, self.expr(",", ")")))
+                if not self.take(","):
+                    break
+            self.need(")")
+            end = self.i
+            if len(terminals) < 2:
+                self.refuse("gate with fewer than two terminals")
+            outs = terminals[:-1] if many_outputs else terminals[:1]
+            sources = set().union(*(ids for _, ids in terminals[len(outs):]))
+            for start, _ in outs:
+                self.i = start
+                targets, index = self.lvalue()
+                if not self.at(",", ")"):
+                    self.refuse()
+                for name, _ in targets:
+                    self.mod.add(name, sources | index)
+            self.i = end
+            if not self.take(","):
+                return
 
-    # continuous assignments
-    for m in re.finditer(
-        r"\bassign\b\s+([A-Za-z_][A-Za-z0-9_$]*)\s*(?:\[[^\]]*\]\s*)?=([^;]*);", body
-    ):
-        mod.add(m.group(1), identifiers(m.group(2)))
+    # -- procedural code ---------------------------------------------------
 
-    # net declarations carrying an initialiser (`wire done_now = running && ...;`)
-    # are continuous assignments too; missing them silently empties a cone and
-    # turns a leaky design into a false CONSTANT_TIME verdict.
-    for m in re.finditer(
-        r"\b(?:wire|reg|logic)\b\s*(?:signed\s*)?(?:\[[^\]]*\]\s*)?"
-        r"([A-Za-z_][A-Za-z0-9_$]*)\s*=([^;]*);",
-        body,
-    ):
-        mod.add(m.group(1), identifiers(m.group(2)))
+    def process(self) -> None:
+        kind = self.tok.text
+        self.i += 1
+        events: set[str] | None = None                   # None: every signal read
+        edge = False
+        if kind in ("always", "always_ff"):
+            self.need("@")
+            if not self.take("*"):
+                self.need("(")
+                if not self.take("*"):
+                    events = set()
+                    while True:
+                        edge |= self.take("posedge", "negedge")
+                        events |= self.event_expr()
+                        if not self.take(",", "or"):
+                            break
+                self.need(")")
+        block = _Block()
+        self.statement(block, set(), set())
+        if edge:
+            # The clock and any asynchronous reset decide when the target changes.
+            block.writes = [(t, s | events) for t, s in block.writes]
+        elif kind != "initial":
+            self.level_blocks.append((block, set(block.reads) if events is None else events))
+        for target, sources in block.writes:
+            self.mod.add(target, sources)
 
-    # procedural blocks
-    for m in re.finditer(r"\balways\b\s*(@\s*\([^)]*\))?", body):
-        stmt, _ = _one_statement(body, m.end())
-        _walk(mod, stmt, set())
+    def event_expr(self) -> set[str]:
+        """One entry of a sensitivity list: a signal, optionally indexed."""
+        targets, index = self.lvalue()
+        return {name for name, _ in targets} | index
 
-    return mod
+    def statement(self, b: _Block, guards: set[str], known: set[str]) -> set[str]:
+        """Read one statement. `known` is what this activation has definitely assigned.
+
+        Every enclosing `if` and `case` condition is in `guards` and becomes an edge into
+        whatever is assigned beneath it. Returns `known` as it stands afterwards.
+        """
+        def reads(ids: set[str]) -> set[str]:
+            b.reads |= ids - known
+            return ids
+
+        if self.take(";"):
+            return known
+        if self.take("begin"):
+            if self.take(":"):
+                self.name()
+            while not self.take("end"):
+                known = self.statement(b, guards, known)
+            if self.take(":"):
+                self.name()
+            return known
+        if self.at("unique", "unique0", "priority"):
+            self.i += 1
+            if not self.at("if", "case", "casez", "casex"):
+                self.refuse()
+        if self.take("if"):
+            self.need("(")
+            inner = guards | reads(self.expr(")"))
+            self.need(")")
+            then = self.statement(b, inner, known)
+            other = self.statement(b, inner, known) if self.take("else") else known
+            return then & other
+        if self.take("case", "casez", "casex"):
+            return self.case(b, guards, known, reads)
+        if self.tok.kind == "sys" and self.tok.text in _PRINT_TASKS:
+            self.i += 1
+            if self.take("("):
+                while not self.take(")"):
+                    if not self.take(","):
+                        self.expr(",", ")")
+            self.need(";")
+            return known
+        if not (self.at("{") or self.tok.kind == "id"):
+            self.refuse()
+        targets, index = self.lvalue()
+        if self.at("("):
+            self.refuse("task call")
+        op = self.tok.text
+        if op not in _ASSIGN_OPS:
+            self.refuse()
+        self.i += 1
+        self.delay()
+        sources = reads(self.expr(";") | index) | guards
+        if op not in ("=", "<="):
+            reads({name for name, _ in targets})
+        self.need(";")
+        b.writes.extend((name, sources) for name, _ in targets)
+        return known | {name for name, whole in targets if whole} if op == "=" else known
+
+    def case(self, b: _Block, guards: set[str], known: set[str], reads) -> set[str]:
+        self.need("(")
+        inner = guards | reads(self.expr(")"))
+        self.need(")")
+        arms: list[set[str]] = []
+        first = len(b.writes)
+        labels: set[str] = set()
+        complete = False
+        while not self.take("endcase"):
+            if self.take("default"):
+                self.take(":")
+                complete = True
+            else:
+                labels |= reads(self.expr(":", ","))
+                while self.take(","):
+                    labels |= reads(self.expr(":", ","))
+                self.need(":")
+            arms.append(self.statement(b, inner, known))
+        # Which arm runs depends on every label, not only on its own.
+        b.writes[first:] = [(t, s | labels) for t, s in b.writes[first:]]
+        return set.intersection(*arms) if complete and arms else known
 
 
 CONSTANT_TIME = "CONSTANT_TIME"
@@ -484,6 +895,13 @@ def verdict_for(mod: Module, observation: str, secrets: list[str]) -> Verdict:
     what makes the differential test between the two frontends meaningful, since any
     divergence has to come from the parsing, not from the analysis.
     """
+    # A netlist wire can have several names. Tie the ones the caller used to the graph.
+    if observation not in mod.deps and observation in mod.aliases:
+        mod.add(observation, set(mod.aliases[observation]))
+    for s in secrets:
+        for node in mod.aliases.get(s, ()):
+            mod.add(node, {s})
+
     if observation not in mod.deps and observation not in mod.outputs:
         raise UnknownObservation(observation, mod.name, mod.outputs)
     # Declared as an output but never assigned anywhere the parser looked: no driver
@@ -495,6 +913,17 @@ def verdict_for(mod: Module, observation: str, secrets: list[str]) -> Verdict:
         raise UndrivenObservation(observation, mod.name)
     cone = mod.cone([observation])
     reaching = sorted(cone & set(secrets))
+    # A leak that was found stands, whatever else could not be resolved. Only a clean
+    # answer needs every secret to exist and every path to end at something known.
+    if not reaching:
+        known = mod.signals.union(mod.inputs, mod.outputs, mod.constants, mod.aliases,
+                                  mod.deps, *mod.deps.values())
+        missing = sorted(set(secrets) - known)
+        if missing or not secrets:
+            raise UnknownSecret(missing, mod.name, mod.inputs)
+        loose = sorted(cone - mod.deps.keys() - mod.constants - set(mod.inputs))
+        if loose:
+            raise UndrivenSignal(loose, observation, mod.name)
     return Verdict(
         module=mod.name,
         observation=observation,

@@ -40,7 +40,7 @@ tags:
 - rtl
 - constant-time
 - side-channel
-- formal-verification
+- static-analysis
 - security
 configs:
 - config_name: default

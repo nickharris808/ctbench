@@ -146,6 +146,21 @@ class UndirectedPort(NetlistError):
         )
 
 
+def _bit_labels(name: str, info: dict) -> list[str]:
+    """What the source calls each bit: `key` if there is one, else `key[index]`.
+
+    Yosys records a range that does not run [n-1:0] in `offset` and `upto`. Ignoring them
+    would make `--secret key[4]` point at a different wire of `input [11:4] key`.
+    """
+    n = len(_bits_of(info))
+    if n == 1:
+        return [name]
+    offset, upto = info.get("offset", 0), info.get("upto", 0)
+    if not isinstance(offset, int) or not isinstance(upto, int):
+        raise NetlistError(f"{name!r} has a range that is not a number: {offset!r}, {upto!r}.")
+    return [f"{name}[{offset + (n - 1 - i if upto else i)}]" for i in range(n)]
+
+
 def _bits_of(port: dict) -> list:
     """The bit identifiers of a port. Constants appear as the strings '0'/'1'/'x'."""
     return port.get("bits", []) if isinstance(port, dict) else []
@@ -206,14 +221,12 @@ def parse_netlist(data: dict, top: str | None = None) -> Module:
     netnames = m.get("netnames", {}) or {}
 
     for net, info in netnames.items():
-        for i, b in enumerate(_bits_of(info)):
+        for label, b in zip(_bit_labels(net, info), _bits_of(info), strict=True):
             if isinstance(b, int):
-                bit_name.setdefault(b, net if len(_bits_of(info)) == 1 else f"{net}[{i}]")
+                bit_name.setdefault(b, label)
     for pname, info in ports.items():
-        bits = _bits_of(info)
-        for i, b in enumerate(bits):
-            if isinstance(b, int):
-                bit_name[b] = pname if len(bits) == 1 else f"{pname}[{i}]"
+        bit_name.update({b: label for label, b in zip(
+            _bit_labels(pname, info), _bits_of(info), strict=True) if isinstance(b, int)})
 
     def name_of(bit) -> str | None:
         """A name for a bit, or None for a constant (which carries no dependency)."""
@@ -284,22 +297,30 @@ def parse_netlist(data: dict, top: str | None = None) -> Module:
         for dst in dsts:
             mod.add(dst, set(srcs))
 
-    # A wide port's scalar name aliases its bits, so `done` depends on `done[0..n]`.
+    # A wide port's scalar name aliases its bits, so `done` depends on `done[0..n]`. The
+    # same holds for a one-bit port that shares its wire with another port: the wire has
+    # one name in the graph, and it may be the other port's.
     for pname, info in ports.items():
-        bits = _bits_of(info)
-        if info.get("direction") in _OUTPUT_DIRECTIONS and len(bits) > 1:
-            names = {n for n in (name_of(b) for b in bits) if n}
-            if names:
-                mod.add(pname, names)
-    # ... and a wide *input* bit depends on its scalar name, so declaring the port
-    # secret makes every bit of it secret.
+        names = {n for n in (name_of(b) for b in _bits_of(info)) if n}
+        if info.get("direction") in _OUTPUT_DIRECTIONS and names - {pname}:
+            mod.add(pname, names)
+    # ... and an *input* bit depends on its port's name, so declaring the port secret
+    # makes every bit of it secret, whatever that wire is called in the graph.
     for pname, info in ports.items():
-        bits = _bits_of(info)
-        if info.get("direction") in _INPUT_DIRECTIONS and len(bits) > 1:
-            for b in bits:
+        if info.get("direction") in _INPUT_DIRECTIONS:
+            for b in _bits_of(info):
                 n = name_of(b)
-                if n:
+                if n and n != pname:
                     mod.add(n, {pname})
+    # Every other name a caller might use for a wire, resolved in `verdict_for`.
+    for name, info in [*netnames.items(), *ports.items()]:
+        nodes = [name_of(b) for b in _bits_of(info)]
+        if any(n and n != name for n in nodes):
+            mod.aliases[name] = [n for n in nodes if n and n != name]
+        for label, n in zip(_bit_labels(name, info), nodes, strict=True):
+            if n and n != label:
+                mod.aliases.setdefault(label, []).append(n)
+        mod.signals.add(name)
 
     if not mod.deps:
         raise NetlistError(

@@ -24,7 +24,9 @@ if (xr != yr) running <= 1'b0;
 `running` never syntactically receives `xr`, but its value depends on both operands.
 So every enclosing `if`/`case` condition becomes an edge into everything assigned
 beneath it. Missing this is the most common way a hand-rolled fan-in check goes wrong,
-and it is why `_walk` tracks a `guards` set as it descends.
+and it is why `_Reader.statement` carries a `guards` set as it descends. The labels of a
+`case`, an index on the left of an assignment, and the clock of an edge-triggered block are
+dependencies for the same reason.
 
 ## Two frontends, one core
 
@@ -52,12 +54,22 @@ A parser that skips what it does not understand seems conservative and is the
 opposite. Skipping deletes edges. A signal with no edges has an empty cone. An empty
 cone contains no secrets. No secrets reads as **safe**.
 
+The refusal is by default, not by list. Every token of the module has to be consumed by a
+rule of `_Reader` in `cone.py`; `refuse()` is what happens otherwise. `_UNSUPPORTED` only
+gives the common cases a better message. Version 1.1 worked the other way round, with
+regular expressions for what it knew and a list of what it refused, and passed leaky
+designs that used anything on neither. **To support a new construct, add a rule that
+returns every name in it. Never add a rule that skips.** `test_unread.py` holds the cases.
+
 So the refusals are not error handling, they are the safety argument:
 
 | Refusal | Fires when |
 |---|---|
 | `UnsupportedConstruct` | source contains a construct the parser cannot follow |
 | `UndrivenObservation` | the observation is declared but nothing read drives it |
+| `UndrivenSignal` | something else in the cone is neither driven, an input nor a parameter |
+| `UnknownSecret` | a declared secret is not a signal of the module, or none was declared |
+| `AmbiguousModule` | the file has several modules and none was chosen |
 | `UnknownObservation` | the observation is not a signal of the module |
 | `ModuleNotFound` / `NoModuleFound` | the named module, or any module, is absent |
 | `UnknownCell` | a netlist cell type with no modelled semantics |
@@ -103,29 +115,16 @@ would drift. **A new output format is a method on `Findings`**, not a new loop.
 
 ## Performance shape
 
-Linear in design size. The construct scanner was gated behind a plain substring test per
-pattern; re-measured with a committed harness that is **≈3.5×** on the largest committed
-fixture and **≈1.75×** on the whole committed corpus — the ratio depends on what you scan,
-so it is quoted with the fixture named. See the table in `../README.md` and regenerate with
-`python3 benchmarks/bench_oss_ctbench.py`. There is no cache and no parallelism yet; both
-are listed in the roadmap and neither is currently a bottleneck.
-
-> **Corrected 2026-07-30.** This paragraph previously read *"~4.6 µs/signal, so a 100 000-
-> signal netlist is about half a second. The construct scanner was 38 % of runtime … (3.4×
-> on the scanner)."* Three problems, kept visible rather than quietly edited:
-> - **~~3.4×~~** was the same unrecorded run as `README.md`'s ~~3.37×~~, rounded differently
->   on a second public surface — one measurement presented as two.
-> - **~~~0.5 s at 100 000 signals~~ was an extrapolation**, not a measurement: it was
->   `4.6 µs × 100 000`, and no 100 000-signal fixture exists in this repository to check it
->   against. **Retracted.**
-> - **~~38 % of runtime~~** has no committed profiler output behind it. **Retracted** pending
->   a regenerable profile.
+Linear in design size. A generated module of 50,000 one-line `wire` declarations (1.5 MB)
+took 0.7 to 1.0 s on an Apple-silicon Mac (Python 3.11). Version 1.1 took 0.2 s; reading
+every token costs the difference. There is no cache and no parallelism.
 
 ## Testing philosophy
 
 Tests are grouped by the property they defend, not by the function they call:
 
 - `test_refusal.py` — no unreadable input yields a confident verdict
+- `test_unread.py` — nothing the parser does not know is skipped, one case per construct
 - `test_stress.py` — malformed, enormous, and out-of-distribution input
 - `test_optimisations.py` — the fast path agrees with the slow path
 - `test_netlist.py` — the two frontends agree

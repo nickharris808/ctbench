@@ -11,7 +11,7 @@
     secret. Secrets are never inferred, so `args: [--secret, key]` is required.
   entry: ctbench check
   language: python
-  files: \.v$
+  files: \.s?v$
   require_serial: true
 
 - id: ctbench-netlist

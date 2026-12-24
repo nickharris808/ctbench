@@ -123,7 +123,7 @@ class Findings:
         payload = self.to_list()
         return json.dumps(payload[0] if len(payload) == 1 else payload, indent=indent)
 
-    def to_sarif(self, version: str = "1.0.0") -> dict:
+    def to_sarif(self, version: str = "1.2.0") -> dict:
         from .sarif import to_sarif
 
         return to_sarif(self.to_list(), version=version)

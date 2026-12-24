@@ -8,7 +8,15 @@ import sys
 from pathlib import Path
 
 from .baseline import Baseline, BaselineError
-from .cone import UNKNOWN, AnalysisRefused, check, check_netlist, parse, verdict_for
+from .cone import (
+    UNKNOWN,
+    AnalysisRefused,
+    Verdict,
+    check,
+    check_netlist,
+    parse,
+    verdict_for,
+)
 from .diff import diff as diff_findings
 from .diff import load_findings
 from .explain import explain as build_explanation
@@ -75,8 +83,10 @@ def resolve(target: str, manifest: dict) -> tuple[Path, dict | None]:
             (e for e in manifest["scored"] + manifest["unscored"] if e["file"] == p.name), None
         )
         return p, entry
-    bundled = FIXTURES / Path(target).name
-    if bundled.is_file():
+    # Only a bare name can mean a fixture. `rtl/ct_mul.v` is a path, and if that file is
+    # missing the answer is "no such file", not the verdict on our file of the same name.
+    bundled = FIXTURES / p.name
+    if p.name == target and bundled.is_file():
         entry = next(
             (e for e in manifest["scored"] + manifest["unscored"]
              if e["file"] == bundled.name), None
@@ -126,11 +136,23 @@ def _check_one(target: str, man: dict, args):
     observation = observation or "done"
     if not secrets:
         raise SystemExit(_NO_SECRETS.format(what=path.name))
-    return _display_path(path), check(path.read_text(), observation, secrets, module)
+    try:
+        source = path.read_text()
+    except (OSError, UnicodeDecodeError) as exc:
+        # Left uncaught this exits 1, which is the code for LEAKY.
+        return _display_path(path), Verdict(
+            module=module or "?", observation=observation, secrets=sorted(secrets),
+            reaching=[], cone_size=0, status=UNKNOWN,
+            reason=f"cannot read {path.name!r}: {exc}. No verdict is returned.",
+        )
+    return _display_path(path), check(source, observation, secrets, module)
 
 
 def _cmd_check(args) -> int:
     man = load_manifest(args.manifest)
+    if not args.file and not args.netlist:
+        print("ctbench: no files given, so nothing was checked.", file=sys.stderr)
+        return 2
 
     findings = Findings()
     if args.netlist:
@@ -193,7 +215,11 @@ def _cmd_explain(args) -> int:
     man = load_manifest(args.manifest)
     if args.netlist:
         from .netlist import load_netlist
-        mod = load_netlist(args.netlist, args.top or args.module)
+        try:
+            mod = load_netlist(args.netlist, args.top or args.module)
+        except AnalysisRefused as exc:
+            print(f"UNKNOWN — no verdict for {args.netlist}.\n\n{exc}", file=sys.stderr)
+            return 2
         observation = args.observation or "done"
         secrets = list(args.secret)
         if not secrets:
@@ -214,7 +240,7 @@ def _cmd_explain(args) -> int:
         display = _display_path(path)
         try:
             mod = parse(path.read_text(), module)
-        except AnalysisRefused as exc:
+        except (AnalysisRefused, OSError, UnicodeDecodeError) as exc:
             # Same discipline as `check`: a design we cannot read gets no explanation
             # and no verdict, rather than an explanation of a graph we never built.
             print(f"UNKNOWN — no verdict for {display}.\n\n{exc}", file=sys.stderr)

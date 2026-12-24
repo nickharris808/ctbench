@@ -90,7 +90,7 @@ def _result(rule_id: str, level: str, text: str, file: str, line: int = 1) -> di
     }
 
 
-def to_sarif(results: list[dict], version: str = "1.0.0") -> dict[str, Any]:
+def to_sarif(results: list[dict], version: str = "1.2.0") -> dict[str, Any]:
     """Render verdict dicts (as produced by `Verdict.to_dict`) as a SARIF log."""
     out: list[dict] = []
     for d in results:

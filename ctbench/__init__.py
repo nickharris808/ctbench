@@ -34,7 +34,7 @@ from .findings import Finding, Findings
 from .netlist import NetlistError, load_netlist, parse_netlist
 from .score import Score, format_report, load_manifest, score
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __all__ = [
     "CONSTANT_TIME",
     "LEAKY",

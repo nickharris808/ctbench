@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ctbench"
-version = "1.0.0"
+version = "1.2.0"
 description = "Matched-pair constant-time RTL benchmark corpus, with a reference checker and a scorer."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE", "LICENSE-FIXTURES"]
-keywords = ["constant-time", "hardware", "verilog", "side-channel", "benchmark", "formal-verification"]
+keywords = ["constant-time", "hardware", "verilog", "side-channel", "benchmark", "static-analysis"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",

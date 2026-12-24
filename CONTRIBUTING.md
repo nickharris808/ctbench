@@ -41,11 +41,12 @@ Requirements:
 
 ```bash
 pip install -e ".[dev]"
-pytest tests -q          # 225 tests
+pytest tests -q          # 311 tests
 ruff check .
 ```
 
-Yosys is optional; the netlist differential tests skip without it and run in CI.
+Yosys is optional; the tests that compare the two frontends skip without it. CI does not
+install it, so run them locally before a release.
 
 ## What a change has to preserve
 

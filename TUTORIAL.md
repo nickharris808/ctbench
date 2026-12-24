@@ -58,7 +58,7 @@ $ ctbench check cmp_leaky.v
   "secrets": ["x", "y"],
   "reaching_secrets": ["x", "y"],
   "verdict": "LEAKY",
-  "cone_size": 9,
+  "cone_size": 10,
   "file": "cmp_leaky.v"
 }
 $ echo $?
@@ -91,7 +91,7 @@ $ ctbench check ct_cmp.v
   ...
   "reaching_secrets": [],
   "verdict": "CONSTANT_TIME",
-  "cone_size": 6,
+  "cone_size": 7,
   "file": "ct_cmp.v"
 }
 $ echo $?
@@ -100,7 +100,7 @@ $ echo $?
 
 `reaching_secrets` is now empty: no declared secret is anywhere in `done`'s fan-in.
 
-Do not read too much into `cone_size` falling from 9 to 6. It is the size of the
+Do not read too much into `cone_size` falling from 10 to 7. It is the size of the
 fan-in cone, reported so you can sanity-check that the tool looked at a plausible
 amount of logic — a cone of 1 or 2 on a real module usually means you named the
 wrong signal. It is not a security score, and a *larger* cone is not worse. What
@@ -131,6 +131,9 @@ $ ctbench check rtl/*.v --secret key
   [ok     ] rtl/ctr.v                                —
   [UNKNOWN] rtl/top.v                                no verdict
 ```
+
+Every file has to contain every secret you name. One that does not is `UNKNOWN`, because
+the tool cannot tell it from a misspelt secret.
 
 ---
 
@@ -190,8 +193,8 @@ jobs:
 ```
 
 Leaks become annotations on the diff and the job fails. Files that reach no verdict
-are reported as `UNKNOWN — not checked` and counted separately, so an unanalysable
-file never quietly looks like a pass.
+are reported as `UNKNOWN — not checked` and counted separately, and they fail the job too
+unless you set `fail-on-unknown: false`.
 
 ### Or into GitHub code scanning
 
@@ -224,7 +227,7 @@ VALID     my-tool 0.3: covers all 18 scored fixtures
 $ ctbench leaderboard
 | # | Tool | Sound | Pairs | Correct | Imprecise | Abstained | Control |
 |---|---|---|---|---|---|---|---|
-| 1 | ctbench-reference 1.0.0 | yes | 8/8 | 18/18 | 0 | 0 | pass |
+| 1 | ctbench-reference 1.2.0 | yes | 8/8 | 18/18 | 0 | 0 | pass |
 | 2 | naive-syntactic 0.1 | **NO** | 7/8 | 16/18 | 1 | 0 | **wolf** |
 ```
 

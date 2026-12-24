@@ -86,10 +86,12 @@ def test_documented_exit_codes_are_the_real_ones(tmp_path):
         "module top (clk, key, done);\n  input clk; input [7:0] key; output done;\n"
         "  child u (.clk(clk), .key(key), .done(done));\nendmodule\n"
     )
-    sec = ["--secret", "x", "--secret", "y", "--secret", "key"]
+    sec = ["--secret", "x", "--secret", "y"]
     assert _run("check", "clean.v", *sec, cwd=tmp_path).returncode == 0
     assert _run("check", "leaky.v", *sec, cwd=tmp_path).returncode == 1
-    assert _run("check", "hier.v", *sec, cwd=tmp_path).returncode == 2
+    assert _run("check", "hier.v", "--secret", "key", cwd=tmp_path).returncode == 2
+    # a secret the file does not have may be a typo, so it is not a pass
+    assert _run("check", "clean.v", *sec, "--secret", "key", cwd=tmp_path).returncode == 2
     # 2 outranks 1 when both are present
     assert _run("check", "leaky.v", "hier.v", *sec, cwd=tmp_path).returncode == 2
 

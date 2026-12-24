@@ -11,9 +11,11 @@ A `CONSTANT_TIME` verdict says:
 
 > Within the supported Verilog subset, no signal you declared secret appears in the
 > syntactic fan-in cone of the signal you named as the observation — including
-> through any enclosing `if` or `case` guard.
+> through any enclosing `if` or `case` guard, and through the clock and asynchronous
+> resets of an edge-triggered block.
 
-That is all it says. Everything below is a way of not over-reading it.
+It is a statement about the source text's dependencies, computed by a small Python
+program. It is not a formal proof, and nothing re-checks it. That is all it says. Everything below is a way of not over-reading it.
 
 ---
 
@@ -49,10 +51,19 @@ That is all it says. Everything below is a way of not over-reading it.
 
 The analysis reads **one flat module**, consisting of:
 
-- `assign` statements;
-- net declarations carrying an initialiser (`wire done_now = running && ...;`);
-- `always` blocks containing `if` / `else` / `case` / `casez` / `casex` and blocking
-  or non-blocking assignments.
+- port, net, variable, `parameter` and `localparam` declarations, with or without an
+  initialiser (`wire a = x, b = y;`), including arrays;
+- `assign` statements, with several assignments and with `{a, b}` on the left;
+- the gate primitives `and`, `nand`, `or`, `nor`, `xor`, `xnor`, `buf`, `not`;
+- `always`, `always_ff`, `always_comb`, `always_latch` and `initial` blocks containing
+  `begin`/`end`, `if` / `else`, `case` / `casez` / `casex`, blocking, non-blocking and
+  compound (`|=`) assignments, and `$display`-style print tasks;
+- constant delays (`#1`) in an assignment, which move every edge by the same time.
+
+An index on the left (`t[key] <= 1`) and every label of a `case` are dependencies.
+
+**Every token has to be accepted by one of these rules.** The parser has no "skip this"
+path: what it does not recognise is `UNKNOWN`, whether or not it is in the table below.
 
 ## What is refused, and why refusing is the point
 
@@ -66,6 +77,7 @@ These constructs return **`UNKNOWN`**, never a verdict:
 | `function` / `task` definition | the body is not inlined into its call sites |
 | `while`, `repeat`, `forever` | loop bodies are not analysed |
 | preprocessor directives (`` `define ``, `` `ifdef ``) | a macro can hide an entire guard expression behind one token |
+| anything else the parser has no rule for | `struct`, `enum`, `typedef`, `package`, `interface`, `force`, `wait`, statement delays, drive strengths, tristate gates, escaped names, names with a dot |
 
 The reason this is a refusal and not a warning is worth understanding, because it is
 the single most important property of the tool:
@@ -82,7 +94,13 @@ declines instead, names the construct and the line, and exits 2.
 the GitHub Action counts it separately from `checked`, and SARIF reports it as a
 warning rather than omitting it.
 
-Two other refusals in the same spirit:
+Other refusals in the same spirit:
+
+- a declared secret that is not a signal of the module (`UnknownSecret`) — a misspelt
+  name can never be found in a cone, so it would always look constant-time. If another
+  declared secret does reach the observation, the verdict is still `LEAKY`;
+- a signal in the cone that is not an input and that nothing drives (`UndrivenSignal`);
+- a file with several modules when none was chosen (`AmbiguousModule`);
 
 - an observation declared as an output but driven by nothing the parser read
   (`UndrivenObservation`) — an empty cone that would otherwise read as safe;
@@ -99,8 +117,10 @@ no declared secret in the observation's fan-in — over the *elaborated* design.
 
 What changes:
 
-- **The subset limits disappear**, because `generate`, `for`, `function` and macros
+- **The source subset does not apply**, because `generate`, `for`, `function` and macros
   have been elaborated away before the JSON is written.
+- **A wire can have several names**, for example when a debug port shares it with the
+  secret. All of them are resolved, so it does not matter which one you declare.
 - **A new refusal appears**: an unmodelled cell type. Skipping a cell would delete
   every dependency edge across it, so an unrecognised type returns `UNKNOWN` naming
   the cell. Blackboxes and technology cells that survived flattening are called out
@@ -133,7 +153,7 @@ That qualifier is doing real work. Outside the subset the analysis is not
 conservative and not sound — which is precisely why it refuses rather than guessing.
 
 The bundled reference checker scores 18/18 on the corpus and separates all 8 matched
-pairs. **This is a baseline, not a strong tool**: it reasons about syntax, not
+pairs. That corpus is also its own test suite. **This is a baseline, not a strong tool**: it reasons about syntax, not
 semantics, and it exists mostly to make the benchmark self-demonstrating.
 
 ---

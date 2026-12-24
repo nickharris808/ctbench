@@ -7,7 +7,7 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![CI](https://github.com/nickharris808/ctbench/actions/workflows/ci.yml/badge.svg)](https://github.com/nickharris808/ctbench/actions/workflows/ci.yml)
 
-> **▶ [Try it in your browser](https://huggingface.co/spaces/nickh007/hw-verify)** — paste Verilog, get a formal constant-time verdict with the leaking signals named. No install, nothing uploaded.
+> **▶ [Try it in your browser](https://huggingface.co/spaces/nickh007/hw-verify)** — paste Verilog, get a constant-time check of its signal dependencies with the leaking signals named. It is a syntactic check, not a formal proof. No install, nothing uploaded.
 
 
 ## Why this exists
@@ -50,7 +50,8 @@ ctbench check cmp_leaky.v
 # Check a design of your own
 ctbench check my_core.v --observation done --secret key --secret nonce
 
-# Check a whole directory at once
+# Check several files at once. Every file must contain every secret you name;
+# one that does not is UNKNOWN (exit 2), because a misspelt secret looks the same
 ctbench check rtl/*.v --secret key --secret nonce
 
 # Emit SARIF 2.1.0 so findings land in GitHub code scanning
@@ -97,11 +98,12 @@ $ ctbench check cmp_leaky.v
     "y"
   ],
   "verdict": "LEAKY",
-  "cone_size": 9
+  "cone_size": 10
 }
 ```
 
-Exit status is `0` for `CONSTANT_TIME` and `1` for `LEAKY`, so it drops into CI directly.
+Exit status is `0` for `CONSTANT_TIME`, `1` for `LEAKY` and `2` for `UNKNOWN`, so it drops
+into CI directly.
 
 ## Scoring your own tool
 
@@ -128,19 +130,29 @@ more useful than one that guesses.
 
 ## What it reads, and what it refuses
 
-The analysis reads **one flat module** of `assign` statements, net declarations carrying
-an initialiser, and `always` blocks. That is the whole supported subset.
+The analysis reads **one flat module** of declarations, `assign` statements, `always`,
+`always_ff`, `always_comb`, `always_latch` and `initial` blocks, and the basic gate
+primitives (`and`, `or`, `not`, …). [SCOPE.md](SCOPE.md) has the full list. That is the
+whole supported subset.
 
 Anything else — a **submodule instantiation**, a `for` loop, `generate`, a `function` or
-`task` definition, a preprocessor macro — is *not* partially analysed. Each of those
+`task` definition, a preprocessor macro, a `struct` — is *not* partially analysed. Each of those
 creates dependency edges the cone cannot follow, and a missing edge does not make the
 answer vaguer: it empties the cone, and an empty cone contains no secrets, and no secrets
 reads as safe. Analysing the readable remainder of such a design would report
 `CONSTANT_TIME` for a design that genuinely leaks.
 
-So the checker refuses. Out-of-subset constructs return **`UNKNOWN`**, naming the
-construct and the line, and an observation that nothing in the parsed source drives
-returns `UNKNOWN` rather than a vacuous pass.
+So the checker refuses. Every token of the module has to be accepted by a rule of the
+parser; one that is not returns **`UNKNOWN`**, naming the text and the line. So does an
+observation, or any signal it depends on, that nothing in the parsed source drives; a
+declared secret that is not a signal of the module; and a file with several modules when
+`--module` does not choose one.
+
+> **Versions before 1.2 did not do this.** They refused a fixed list of constructs and
+> skipped anything else they did not recognise, such as `always_ff`, `{a, b} = ...`, the
+> second name in `wire u = 0, t = key;`, gate primitives, `t[key] <= 1` and a misspelt
+> secret. Leaky designs using those were reported `CONSTANT_TIME`. Check again anything
+> that passed on an earlier version.
 
 **`UNKNOWN` is not a pass.** It is the absence of a verdict, it exits non-zero, and
 `constant_time` is `False` for it.
@@ -169,7 +181,7 @@ ctbench leaderboard submissions/   # ranked Markdown table
 $ ctbench leaderboard submissions/
 | # | Tool | Sound | Pairs | Correct | Imprecise | Abstained | Control |
 |---|---|---|---|---|---|---|---|
-| 1 | [ctbench-reference 1.0.0](https://github.com/nickharris808/ctbench) | yes | 8/8 | 18/18 | 0 | 0 | pass |
+| 1 | [ctbench-reference 1.2.0](https://github.com/nickharris808/ctbench) | yes | 8/8 | 18/18 | 0 | 0 | pass |
 | 2 | naive-syntactic 0.1 | **NO** | 7/8 | 16/18 | 1 | 0 | **wolf** |
 ```
 
@@ -218,16 +230,19 @@ declared secret inputs.
 
 Within the supported subset below it is an over-approximation, so `CONSTANT_TIME` is
 conservative there and `LEAKY` names the reaching signals; outside that subset it returns
-`UNKNOWN` rather than a verdict. It scores 18/18 on this corpus. **This is a baseline, not a strong
-tool**: it reasons about syntax, not semantics, and will over-report on designs where a
-secret reaches a completion signal through a path that is provably never taken.
+`UNKNOWN` rather than a verdict. It scores 18/18 on this corpus, which is also its own
+test suite, so that score is not evidence about other designs. **This is a baseline, not a strong
+tool, and not a formal proof**: it reasons about syntax, not semantics, and will over-report
+on designs where a secret reaches a completion signal through a path that is provably never
+taken.
 
 ## Scope and honest limits
 
 - Verdicts concern **completion timing** with respect to declared secrets, not power, EM,
   cache, or microarchitectural channels.
-- The reference checker parses a **synthesisable Verilog-2001 subset**. It is not a
-  general Verilog front end.
+- The reference checker parses a **synthesisable Verilog-2001 subset**, with a few
+  SystemVerilog forms. It is not a general Verilog front end. It does not check that the
+  source is legal Verilog either: run your simulator or synthesiser for that.
 - Secrets are **declared**, never inferred. Which inputs are secret is a specification
   choice, and the manifest records it per fixture.
 
@@ -255,12 +270,14 @@ ctbench check --netlist build/aes.json --observation done --secret key
 
 After `flatten` the constructs the source parser refuses no longer exist: `generate`
 and `for` have been unrolled, `function` inlined, macros expanded, and the hierarchy
-collapsed into one cell graph. So the netlist path answers exactly the designs the
-source path has to decline.
+collapsed into one cell graph. So the netlist path can answer most designs the source
+path has to decline. Not all: a blackbox or an unmodelled cell is still `UNKNOWN`. If your
+design has memories, add `memory_map` after `flatten`, or their cells will be refused.
 
-**The two frontends agree.** They share the same cone analysis, and a test synthesises
-every scored fixture and asserts both paths reach the same verdict — a divergence
-would mean one of them is wrong, and we would not know which.
+**The two frontends agree on the bundled fixtures.** They share the same cone analysis,
+and a test synthesises every scored fixture and asserts both paths reach the same verdict —
+a divergence would mean one of them is wrong, and we would not know which. On other designs
+the source path may say `LEAKY` where Yosys has already optimised the dependency away.
 
 **Refusal is stricter here, not looser.** A netlist is a graph of cells; an unmodelled
 cell means missing dependency edges, and a missing edge is how a leaky design comes

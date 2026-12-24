@@ -1,6 +1,6 @@
 {
   "tool": "ctbench reference checker (syntactic cone-of-influence)",
-  "tool_version": "1.0.0",
+  "tool_version": "1.2.0",
   "method": "Fan-in cone of the observation signal, including every enclosing if/case guard condition, intersected with the declared secret inputs. Over-approximate and therefore sound for CONSTANT_TIME; a LEAKY verdict names the reaching secrets.",
   "environment": {
     "python": "3.11.14"

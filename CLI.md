@@ -16,7 +16,7 @@ Check one or more Verilog files. Accepts paths, or bare names of bundled fixture
 |---|---|
 | `--observation NAME` | the completion signal. Default: the manifest entry for a bundled fixture, else `done` |
 | `--secret NAME` | a secret input. **Repeatable.** Required unless the file is a bundled fixture |
-| `--module NAME` | which module in a multi-module file. Default: the first |
+| `--module NAME` | which module to check. Required if the file defines more than one |
 | `--json` | emit JSON — an object for one file, a list for several |
 | `--sarif` | emit SARIF 2.1.0 for GitHub code scanning |
 | `--netlist JSON` | analyse a Yosys JSON netlist instead of Verilog source |
@@ -24,7 +24,9 @@ Check one or more Verilog files. Accepts paths, or bare names of bundled fixture
 | `--baseline FILE` | accept the findings in FILE; fail only on new ones |
 | `--update-baseline` | write current findings to the baseline and exit 0 |
 
-Exit: `0` all constant-time · `1` at least one leaky · `2` at least one UNKNOWN.
+Exit: `0` all constant-time · `1` at least one leaky · `2` at least one UNKNOWN, or no
+file was given. Every file must contain every `--secret` you name; one that does not is
+UNKNOWN, because a misspelt secret looks the same.
 Exit 2 outranks exit 1, so a job guarding only against `1` cannot be satisfied by
 "we could not tell".
 
@@ -89,7 +91,8 @@ v.to_dict()       # JSON-shaped
 report a refusal:
 
 - `analyse(...)` **raises** — `UnsupportedConstruct`, `UndrivenObservation`,
-  `UnknownObservation`, `ModuleNotFound`, `NoModuleFound`, all subclasses of
+  `UndrivenSignal`, `UnknownObservation`, `UnknownSecret`, `ModuleNotFound`,
+  `AmbiguousModule`, `NoModuleFound`, all subclasses of
   `AnalysisRefused`. Use it when a refusal should stop the program.
 - `check(...)` **returns** a Verdict with `status == UNKNOWN` and a populated
   `reason`. Use it when you must report on every input — a CLI over many files, CI,
@@ -102,7 +105,7 @@ report a refusal:
 
 ```python
 from ctbench.cone import unsupported_constructs, parse
-unsupported_constructs(src)   # [(construct, line, snippet), ...] — empty if analysable
+unsupported_constructs(src)   # [(construct, line, snippet), ...] — the named ones only; parse() is the test
 parse(src, module_name)       # -> Module with .inputs, .outputs, .deps, .cone(roots)
 
 from ctbench import Findings          # a result set, and every output format

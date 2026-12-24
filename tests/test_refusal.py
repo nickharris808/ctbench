@@ -246,6 +246,6 @@ def test_multi_module_file_analyses_the_named_module_not_the_first():
         module second(k, done); input k; output done; assign done = k; endmodule
     """
     assert analyse(src, "done", ["k"], "second").status == LEAKY
-    assert analyse(src, "done", ["k"], "first").status == CONSTANT_TIME
+    assert analyse(src, "done", ["a"], "first").status == CONSTANT_TIME
     with pytest.raises(ValueError, match="not found"):
         analyse(src, "done", ["k"], "third")

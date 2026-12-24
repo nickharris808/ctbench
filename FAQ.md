@@ -6,11 +6,12 @@ Written from objections people actually raise, including the uncomfortable ones.
 
 ### Is this a formal proof?
 
-Partly, and the parts differ.
+ctbench is not. The other two tools produce one, and the parts differ.
 
-- **ctbench** is a *syntactic* over-approximation. It proves something real — no
-  declared secret appears in the observation's fan-in cone — but it reasons about
-  dependency structure, not semantics. It is a sound baseline, not a model checker.
+- **ctbench** is a *syntactic* check. It reports whether a declared secret appears in the
+  observation's fan-in cone. It reasons about dependency structure, not semantics, and
+  nothing re-checks its answer. It is meant to err towards `LEAKY` and `UNKNOWN`. Versions
+  before 1.2 also erred the other way: they passed leaky designs that used syntax it did not know.
 - **ct-mask** discharges each probe as a machine-checked refutation with z3. That is a
   proof, about a stated model (glitch-free, first order, 2-share).
 - **patchproof** proves infeasibility twice over — bit-precise, and as a Farkas
@@ -24,7 +25,8 @@ specific models, and each `SCOPE.md` says which.
 
 Because it is refusing to guess. The RTL parser reads one flat module of `assign`
 statements and `always` blocks; a submodule instantiation, a `for` loop, `generate`,
-a `function`, or a macro creates dependency edges it cannot follow.
+a `function`, or a macro creates dependency edges it cannot follow. It also happens when a
+secret you named is not in the file; the reason says which.
 
 Skipping them would not make the answer vaguer — it would delete edges, and a signal
 with no edges has an empty cone, and an empty cone contains no secrets, and no secrets
