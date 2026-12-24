@@ -111,8 +111,8 @@ and the reference implementation ranks accordingly:
 * **abstained** — returned `UNKNOWN`. Neither correct nor unsound.
 
 `ctbench` gives you `ctbench score`, `ctbench validate`, and `ctbench leaderboard`,
-which implement exactly this rule. It is **not on PyPI yet** (the name is unclaimed),
-so install it from source:
+which implement exactly this rule. This project has not published it on PyPI, so do
+not run `pip install ctbench`. Install it from source:
 
 ```bash
 pip install git+https://github.com/nickharris808/ctbench@main

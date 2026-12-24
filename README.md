@@ -36,7 +36,7 @@ git clone https://github.com/nickharris808/ctbench.git && cd ctbench
 pip install .
 ```
 
-Once published, this becomes `pip install ctbench`.
+Do not run `pip install ctbench`: this project has not published that name on PyPI.
 
 ## 30-second quickstart
 
